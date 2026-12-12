@@ -1,63 +1,66 @@
-import { CustomEditor, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-type EditorConstructorArgs = ConstructorParameters<typeof CustomEditor>;
-
-class ForceQueuedMessageEditor extends CustomEditor {
-	constructor(
-		tui: EditorConstructorArgs[0],
-		theme: EditorConstructorArgs[1],
-		keybindings: EditorConstructorArgs[2],
-		private readonly shouldForce: (data: string) => boolean,
-		private readonly force: () => void,
-	) {
-		super(tui, theme, keybindings);
+export function queueController(pi: ExtensionAPI) {
+	let pending: string | undefined;
+	let paused = false;
+	function cancel() {
+		pending = undefined;
 	}
-
-	override handleInput(data: string): void {
-		if (this.getText().trim() === "" && this.shouldForce(data)) {
-			this.force();
+	pi.events.on("usage:pause", (value) => {
+		paused = value === true;
+		if (paused) cancel();
+	});
+	pi.on("session_shutdown", cancel);
+	pi.on("session_tree", cancel);
+	pi.on("input", cancel);
+	pi.on("agent_settled", ({ aborted }, ctx) => {
+		const text = pending;
+		cancel();
+		if (
+			!text ||
+			!aborted ||
+			paused ||
+			!ctx.isIdle() ||
+			ctx.hasPendingMessages() ||
+			ctx.ui.getEditorText() !== text
+		)
 			return;
+		// Consume exactly once. Pi restores steering then follow-ups, joined by blank lines.
+		ctx.ui.setEditorText("");
+		try {
+			pi.sendUserMessage(text);
+		} catch (error) {
+			ctx.ui.setEditorText(text);
+			throw error;
 		}
-
-		super.handleInput(data);
-	}
+	});
+	return {
+		cancel,
+		submit(ctx: ExtensionContext) {
+			if (pending !== undefined) return true;
+			if (paused || ctx.isIdle() || !ctx.hasPendingMessages() || ctx.ui.getEditorText() !== "") return false;
+			// The TUI's abort handler synchronously dequeues into the editor. Leave the
+			// text visible until idle. Escape or a user edit cancels automatic delivery.
+			ctx.abort();
+			pending = ctx.ui.getEditorText() || undefined;
+			return true;
+		},
+	};
 }
 
-export default function (pi: ExtensionAPI) {
-	let forcedMessage: string | undefined;
-
-	pi.on("session_start", (_event, ctx) => {
+export default function forceQueue(pi: ExtensionAPI) {
+	const queue = queueController(pi);
+	pi.on("session_start", (_, ctx) => {
 		if (ctx.mode !== "tui") return;
-
-		ctx.ui.setEditorComponent(
-			(tui, theme, keybindings) =>
-				new ForceQueuedMessageEditor(
-					tui,
-					theme,
-					keybindings,
-					(data) => keybindings.matches(data, "tui.input.submit") && !ctx.isIdle() && ctx.hasPendingMessages(),
-					() => {
-						ctx.abort();
-						const message = ctx.ui.getEditorText().trim();
-						if (!message) return;
-
-						forcedMessage = message;
-						ctx.ui.setEditorText("");
-						ctx.ui.notify("Forcing queued message through", "info");
-					},
-				),
-		);
-	});
-
-	pi.on("agent_settled", (_event, _ctx) => {
-		if (!forcedMessage) return;
-
-		const message = forcedMessage;
-		forcedMessage = undefined;
-		pi.sendUserMessage(message);
-	});
-
-	pi.on("session_shutdown", () => {
-		forcedMessage = undefined;
+		ctx.ui.setEditorComponent((tui, theme, kb) => {
+			class QueueEditor extends CustomEditor {
+				override handleInput(data: string) {
+					if (kb.matches(data, "app.interrupt") || kb.matches(data, "app.clear")) queue.cancel();
+					if (kb.matches(data, "tui.input.submit") && queue.submit(ctx)) return;
+					super.handleInput(data);
+				}
+			}
+			return new QueueEditor(tui, theme, kb);
+		});
 	});
 }

@@ -26,7 +26,7 @@ import type {
   ExtensionUIContext,
 } from "@earendil-works/pi-coding-agent";
 import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
-import { Markdown, Text } from "@earendil-works/pi-tui";
+import { Markdown, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import type { TerminalSnapshot } from "./src/domain.ts";
 import { TerminalManager, type TerminalManagerShape } from "./src/manager.ts";
@@ -110,13 +110,17 @@ export default function (pi: ExtensionAPI) {
           theme.fg("dim", " • ") +
           theme.fg("accent", "/ps") +
           theme.fg("dim", " to view");
-        return { render: () => [line], invalidate: () => {} };
+        return { render: (width) => [truncateToWidth(line, width)], invalidate: () => {} };
       });
     } catch {
       // UI may be unavailable (print/RPC modes or teardown).
     }
   };
 
+  let quotaPaused = false;
+  let planning = false;
+  pi.events.on("usage:pause", (value) => { quotaPaused = value === true; });
+  pi.events.on("plan:active", (value) => { planning = value === true; });
   const deliverResult = (snap: TerminalSnapshot) => {
     try {
       pi.sendMessage(
@@ -132,11 +136,10 @@ export default function (pi: ExtensionAPI) {
             signal: snap.signal,
           },
         },
-        // followUp: queued until the agent has no more tool calls — never
-        // interrupts a mid-turn stream. triggerTurn: wakes the model
-        // immediately iff idle; if busy, the queued follow-up is delivered
-        // when the current run settles. Either way exactly one delivery.
-        { deliverAs: "followUp", triggerTurn: true },
+        // A completion must not wake a paused run or interrupt plan approval.
+        quotaPaused || planning
+          ? { deliverAs: "nextTurn", triggerTurn: false }
+          : { deliverAs: "followUp", triggerTurn: true },
       );
       return true;
     } catch (error) {
@@ -223,9 +226,10 @@ export default function (pi: ExtensionAPI) {
         }),
       ),
     }),
-    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      if (quotaPaused || planning) throw new Error("Background starts are paused.");
       const manager = await getManager();
-
+      signal?.throwIfAborted();
       const command = params.command.trim();
       if (!command) throw new Error("command must not be empty.");
 
@@ -241,6 +245,7 @@ export default function (pi: ExtensionAPI) {
       const snap = await runTool(
         getRuntime(),
         manager.start({ command, title, cwd }),
+        { signal },
       );
 
       return {

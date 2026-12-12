@@ -2,7 +2,6 @@ import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import type { Browser, Page } from "playwright";
-import { chromium } from "playwright";
 import { StringEnum } from "@earendil-works/pi-ai";
 import {
 	DEFAULT_MAX_BYTES,
@@ -33,6 +32,7 @@ export default function browserExtension(pi: ExtensionAPI) {
 
 	async function getPage(): Promise<Page> {
 		if (page && !page.isClosed()) return page;
+		const { chromium } = await import("playwright");
 		browser ??= await chromium.launch({ headless: true });
 		page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
 		page.on("console", (message) => {
@@ -54,30 +54,44 @@ export default function browserExtension(pi: ExtensionAPI) {
 	}
 
 	async function snapshot(currentPage: Page): Promise<string> {
-		const interactive = await currentPage.locator("a,button,input,textarea,select,[role],[contenteditable=true]").evaluateAll(
-			(elements) => elements.slice(0, 200).map((element, index) => {
-				const ref = `e${index + 1}`;
-				element.setAttribute("data-pi-ref", ref);
-				const html = element as HTMLElement;
-				const input = element as HTMLInputElement;
-				const label = html.innerText?.trim() || input.value || element.getAttribute("aria-label") ||
-					element.getAttribute("title") || element.getAttribute("placeholder") || element.getAttribute("alt") || "";
-				return {
-					ref,
-					tag: element.tagName.toLowerCase(),
-					role: element.getAttribute("role"),
-					type: element.getAttribute("type"),
-					label: label.replace(/\s+/g, " ").slice(0, 160),
-				};
-			}),
-		);
-		const bodyText = await currentPage.locator("body").innerText().catch(() => "");
+		const interactive = await currentPage
+			.locator("a,button,input,textarea,select,[role],[contenteditable=true]")
+			.evaluateAll((elements) =>
+				elements.slice(0, 200).map((element, index) => {
+					const ref = `e${index + 1}`;
+					element.setAttribute("data-pi-ref", ref);
+					const html = element as HTMLElement;
+					const input = element as HTMLInputElement;
+					const label =
+						html.innerText?.trim() ||
+						input.value ||
+						element.getAttribute("aria-label") ||
+						element.getAttribute("title") ||
+						element.getAttribute("placeholder") ||
+						element.getAttribute("alt") ||
+						"";
+					return {
+						ref,
+						tag: element.tagName.toLowerCase(),
+						role: element.getAttribute("role"),
+						type: element.getAttribute("type"),
+						label: label.replace(/\s+/g, " ").slice(0, 160),
+					};
+				}),
+			);
+		const bodyText = await currentPage
+			.locator("body")
+			.innerText()
+			.catch(() => "");
 		const lines = [
 			`URL: ${currentPage.url()}`,
 			`Title: ${await currentPage.title()}`,
 			"",
 			"Interactive elements (use ref such as e1, or a CSS selector):",
-			...interactive.map((item) => `${item.ref}: ${item.tag}${item.role ? ` role=${item.role}` : ""}${item.type ? ` type=${item.type}` : ""} ${JSON.stringify(item.label)}`),
+			...interactive.map(
+				(item) =>
+					`${item.ref}: ${item.tag}${item.role ? ` role=${item.role}` : ""}${item.type ? ` type=${item.type}` : ""} ${JSON.stringify(item.label)}`,
+			),
 			"",
 			"Page text:",
 			bodyText,
@@ -88,8 +102,11 @@ export default function browserExtension(pi: ExtensionAPI) {
 
 	pi.registerTool({
 		name: "browser",
+		defaultActive: false,
+		executionMode: "sequential",
 		label: "Browser",
-		description: "Control a persistent headless Chromium browser for web development. Navigate, inspect interactive elements and page text, click, fill, press keys, take screenshots, evaluate JavaScript, or close the browser. Snapshot output is truncated to 2000 lines or 50KB.",
+		description:
+			"Control a persistent headless Chromium browser for web development. Navigate, inspect interactive elements and page text, click, fill, press keys, take screenshots, evaluate JavaScript, or close the browser. Snapshot output is truncated to 2000 lines or 50KB.",
 		promptSnippet: "Automate a Chromium browser to inspect and test web pages",
 		promptGuidelines: [
 			"Use browser snapshot after navigation and interactions to inspect the current page and obtain element refs such as e1.",
@@ -104,7 +121,12 @@ export default function browserExtension(pi: ExtensionAPI) {
 			script: Type.Optional(Type.String({ description: "JavaScript expression for evaluate" })),
 			path: Type.Optional(Type.String({ description: "Optional screenshot output path" })),
 			fullPage: Type.Optional(Type.Boolean({ description: "Capture the full page (default true)" })),
-			waitUntil: Type.Optional(StringEnum(WAIT_UNTIL, { description: "Navigation readiness event (default domcontentloaded)" })),
+			waitUntil: Type.Optional(
+				Type.Union(
+					WAIT_UNTIL.map((value) => Type.Literal(value)),
+					{ description: "Navigation readiness event (default domcontentloaded)" },
+				),
+			),
 		}),
 		async execute(_id, params, signal, _onUpdate, ctx) {
 			if (signal?.aborted) throw new Error("Browser action cancelled");
@@ -117,52 +139,73 @@ export default function browserExtension(pi: ExtensionAPI) {
 			}
 
 			const currentPage = await getPage();
-			switch (params.action) {
-				case "navigate": {
-					if (!params.url) throw new Error("navigate requires url");
-					const url = new URL(params.url);
-					if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("Only http:// and https:// URLs are supported");
-					await currentPage.goto(url.href, { waitUntil: params.waitUntil ?? "domcontentloaded", timeout: 30_000 });
-					return textResult(await snapshot(currentPage), { url: currentPage.url() });
+			const cancel = () => {
+				void currentPage.close().catch(() => {});
+			};
+			signal?.addEventListener("abort", cancel, { once: true });
+			try {
+				signal?.throwIfAborted();
+				switch (params.action) {
+					case "navigate": {
+						if (!params.url) throw new Error("navigate requires url");
+						const url = new URL(params.url);
+						if (url.protocol !== "http:" && url.protocol !== "https:")
+							throw new Error("Only http:// and https:// URLs are supported");
+						await currentPage.goto(url.href, {
+							waitUntil: params.waitUntil ?? "domcontentloaded",
+							timeout: 30_000,
+						});
+						return textResult(await snapshot(currentPage), { url: currentPage.url() });
+					}
+					case "snapshot":
+						return textResult(await snapshot(currentPage), { url: currentPage.url() });
+					case "click": {
+						if (!params.selector) throw new Error("click requires selector");
+						await locatorFor(currentPage, params.selector).first().click({ timeout: 15_000 });
+						await currentPage.waitForTimeout(200);
+						return textResult(await snapshot(currentPage), { url: currentPage.url() });
+					}
+					case "fill": {
+						if (!params.selector || params.value === undefined)
+							throw new Error("fill requires selector and value");
+						await locatorFor(currentPage, params.selector).first().fill(params.value, { timeout: 15_000 });
+						return textResult(await snapshot(currentPage), { url: currentPage.url() });
+					}
+					case "press": {
+						if (!params.selector || !params.key) throw new Error("press requires selector and key");
+						await locatorFor(currentPage, params.selector).first().press(params.key, { timeout: 15_000 });
+						await currentPage.waitForTimeout(200);
+						return textResult(await snapshot(currentPage), { url: currentPage.url() });
+					}
+					case "screenshot": {
+						const outputPath = params.path
+							? isAbsolute(params.path)
+								? params.path
+								: join(ctx.cwd, params.path)
+							: join(tmpdir(), `pi-browser-${Date.now()}.png`);
+						await fs.mkdir(dirname(outputPath), { recursive: true });
+						const image = await currentPage.screenshot({
+							path: outputPath,
+							fullPage: params.fullPage ?? true,
+							type: "png",
+						});
+						return {
+							content: [
+								{ type: "text" as const, text: `Screenshot saved to ${outputPath}` },
+								{ type: "image" as const, mimeType: "image/png", data: image.toString("base64") },
+							],
+							details: { path: outputPath, url: currentPage.url() },
+						};
+					}
+					case "evaluate": {
+						if (!params.script) throw new Error("evaluate requires script");
+						const result = await currentPage.evaluate((source) => (0, eval)(source), params.script);
+						return textResult(JSON.stringify(result, null, 2) ?? "undefined", { url: currentPage.url() });
+					}
 				}
-				case "snapshot":
-					return textResult(await snapshot(currentPage), { url: currentPage.url() });
-				case "click": {
-					if (!params.selector) throw new Error("click requires selector");
-					await locatorFor(currentPage, params.selector).first().click({ timeout: 15_000 });
-					await currentPage.waitForTimeout(200);
-					return textResult(await snapshot(currentPage), { url: currentPage.url() });
-				}
-				case "fill": {
-					if (!params.selector || params.value === undefined) throw new Error("fill requires selector and value");
-					await locatorFor(currentPage, params.selector).first().fill(params.value, { timeout: 15_000 });
-					return textResult(await snapshot(currentPage), { url: currentPage.url() });
-				}
-				case "press": {
-					if (!params.selector || !params.key) throw new Error("press requires selector and key");
-					await locatorFor(currentPage, params.selector).first().press(params.key, { timeout: 15_000 });
-					await currentPage.waitForTimeout(200);
-					return textResult(await snapshot(currentPage), { url: currentPage.url() });
-				}
-				case "screenshot": {
-					const outputPath = params.path
-						? (isAbsolute(params.path) ? params.path : join(ctx.cwd, params.path))
-						: join(tmpdir(), `pi-browser-${Date.now()}.png`);
-					await fs.mkdir(dirname(outputPath), { recursive: true });
-					const image = await currentPage.screenshot({ path: outputPath, fullPage: params.fullPage ?? true, type: "png" });
-					return {
-						content: [
-							{ type: "text" as const, text: `Screenshot saved to ${outputPath}` },
-							{ type: "image" as const, source: { type: "base64" as const, mediaType: "image/png", data: image.toString("base64") } },
-						],
-						details: { path: outputPath, url: currentPage.url() },
-					};
-				}
-				case "evaluate": {
-					if (!params.script) throw new Error("evaluate requires script");
-					const result = await currentPage.evaluate((source) => (0, eval)(source), params.script);
-					return textResult(JSON.stringify(result, null, 2) ?? "undefined", { url: currentPage.url() });
-				}
+				throw new Error("Unknown browser action");
+			} finally {
+				signal?.removeEventListener("abort", cancel);
 			}
 		},
 	});

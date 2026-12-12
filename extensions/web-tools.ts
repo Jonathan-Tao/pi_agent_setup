@@ -16,7 +16,7 @@ import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { StringEnum } from "@earendil-works/pi-ai";
+import { StringEnum, type ImageContent, type TextContent } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	DEFAULT_MAX_BYTES,
@@ -28,11 +28,6 @@ import { Type } from "typebox";
 
 const execFileAsync = promisify(execFile);
 
-type TextContent = { type: "text"; text: string };
-type ImageContent = {
-	type: "image";
-	source: { type: "base64"; mediaType: string; data: string };
-};
 type Content = TextContent | ImageContent;
 
 function textResult(text: string, details: Record<string, unknown> = {}) {
@@ -44,6 +39,7 @@ function textResult(text: string, details: Record<string, unknown> = {}) {
 	}
 	return {
 		content: [{ type: "text" as const, text: body }],
+		isError: Boolean(details.error),
 		details: { ...details, truncated: trunc.truncated },
 	};
 }
@@ -51,13 +47,14 @@ function textResult(text: string, details: Record<string, unknown> = {}) {
 async function runCmd(
 	cmd: string,
 	args: string[],
-	opts: { maxBuffer?: number; timeout?: number } = {},
+	opts: { maxBuffer?: number; timeout?: number; signal?: AbortSignal } = {},
 ): Promise<{ stdout: string; stderr: string }> {
 	try {
 		const { stdout, stderr } = await execFileAsync(cmd, args, {
 			encoding: "utf-8",
 			maxBuffer: opts.maxBuffer ?? 20 * 1024 * 1024,
 			timeout: opts.timeout ?? 60_000,
+			signal: opts.signal,
 		});
 		return { stdout: stdout ?? "", stderr: stderr ?? "" };
 	} catch (err: any) {
@@ -75,7 +72,7 @@ interface SearchHit {
 	snippet: string;
 }
 
-async function searchGoogle(query: string, count: number): Promise<{ engine: string; hits: SearchHit[] }> {
+async function searchGoogle(query: string, count: number, signal: AbortSignal): Promise<{ engine: string; hits: SearchHit[] }> {
 	const key = process.env.GOOGLE_API_KEY;
 	const cx = process.env.GOOGLE_CSE_ID || process.env.GOOGLE_SEARCH_ENGINE_ID;
 	if (!key || !cx) {
@@ -87,7 +84,7 @@ async function searchGoogle(query: string, count: number): Promise<{ engine: str
 	url.searchParams.set("q", query);
 	url.searchParams.set("num", String(Math.min(Math.max(count, 1), 10)));
 
-	const res = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+	const res = await fetch(url, { signal });
 	if (!res.ok) {
 		const body = await res.text();
 		throw new Error(`Google CSE HTTP ${res.status}: ${body.slice(0, 400)}`);
@@ -103,7 +100,7 @@ async function searchGoogle(query: string, count: number): Promise<{ engine: str
 	return { engine: "google-cse", hits };
 }
 
-async function searchBrave(query: string, count: number): Promise<{ engine: string; hits: SearchHit[] }> {
+async function searchBrave(query: string, count: number, signal: AbortSignal): Promise<{ engine: string; hits: SearchHit[] }> {
 	const key = process.env.BRAVE_API_KEY;
 	if (!key) throw new Error("missing_brave_key");
 
@@ -113,7 +110,7 @@ async function searchBrave(query: string, count: number): Promise<{ engine: stri
 
 	const res = await fetch(url, {
 		headers: { Accept: "application/json", "X-Subscription-Token": key },
-		signal: AbortSignal.timeout(20_000),
+		signal,
 	});
 	if (!res.ok) {
 		const body = await res.text();
@@ -154,7 +151,7 @@ function unwrapDdgHref(href: string): string {
 	return href;
 }
 
-async function searchDuckDuckGo(query: string, count: number): Promise<{ engine: string; hits: SearchHit[] }> {
+async function searchDuckDuckGo(query: string, count: number, signal: AbortSignal): Promise<{ engine: string; hits: SearchHit[] }> {
 	const url = new URL("https://html.duckduckgo.com/html/");
 	url.searchParams.set("q", query);
 
@@ -164,7 +161,7 @@ async function searchDuckDuckGo(query: string, count: number): Promise<{ engine:
 				"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
 			Accept: "text/html,application/xhtml+xml",
 		},
-		signal: AbortSignal.timeout(20_000),
+		signal,
 	});
 	if (!res.ok) throw new Error(`DuckDuckGo HTTP ${res.status}`);
 	const html = await res.text();
@@ -212,15 +209,6 @@ function formatHits(engine: string, query: string, hits: SearchHit[]): string {
 }
 
 export default function webToolsExtension(pi: ExtensionAPI) {
-	// Ensure search/pdf + common read tools are available without wiping user toggles.
-	pi.on("session_start", async () => {
-		const active = new Set(pi.getActiveTools());
-		for (const name of ["grep", "find", "ls", "google_search", "pdf", "subagent"]) {
-			active.add(name);
-		}
-		pi.setActiveTools([...active]);
-	});
-
 	pi.registerTool({
 		name: "google_search",
 		promptSnippet: "Web search (Google/Brave/DDG)",
@@ -238,7 +226,7 @@ export default function webToolsExtension(pi: ExtensionAPI) {
 			),
 		}),
 
-		async execute(_id, params) {
+		async execute(_id, params, signal) {
 			const query = params.query.trim();
 			const count = params.count ?? 5;
 			const engine = params.engine ?? "auto";
@@ -258,18 +246,16 @@ export default function webToolsExtension(pi: ExtensionAPI) {
 			const errors: string[] = [];
 			for (const e of tryOrder) {
 				try {
-					const result =
-						e === "google"
-							? await searchGoogle(query, count)
-							: e === "brave"
-								? await searchBrave(query, count)
-								: await searchDuckDuckGo(query, count);
+					const timeout = AbortSignal.timeout(20_000);
+					const search = e === "google" ? searchGoogle : e === "brave" ? searchBrave : searchDuckDuckGo;
+					const result = await search(query, count, signal ? AbortSignal.any([signal, timeout]) : timeout);
 					return textResult(formatHits(result.engine, query, result.hits), {
 						engine: result.engine,
 						query,
 						count: result.hits.length,
 					});
 				} catch (err: any) {
+					signal?.throwIfAborted();
 					const msg = err?.message ?? String(err);
 					if (msg === "missing_google_keys" || msg === "missing_brave_key") {
 						errors.push(`${e}: not configured`);
@@ -318,7 +304,7 @@ export default function webToolsExtension(pi: ExtensionAPI) {
 			),
 		}),
 
-		async execute(_id, params, _signal, _onUpdate, ctx) {
+		async execute(_id, params, signal, _onUpdate, ctx) {
 			const filePath = params.path.startsWith("/")
 				? params.path
 				: join(ctx.cwd, params.path);
@@ -331,7 +317,7 @@ export default function webToolsExtension(pi: ExtensionAPI) {
 
 			if (params.action === "info") {
 				try {
-					const { stdout } = await runCmd("pdfinfo", [filePath]);
+					const { stdout } = await runCmd("pdfinfo", [filePath], { signal });
 					return textResult(stdout.trim() || "(no info)", { path: filePath, action: "info" });
 				} catch (err: any) {
 					return textResult(`pdfinfo failed: ${err.message}`, { error: "pdfinfo_failed" });
@@ -344,7 +330,7 @@ export default function webToolsExtension(pi: ExtensionAPI) {
 				if (params.toPage) args.push("-l", String(params.toPage));
 				args.push(filePath, "-");
 				try {
-					const { stdout } = await runCmd("pdftotext", args, { maxBuffer: 40 * 1024 * 1024 });
+					const { stdout } = await runCmd("pdftotext", args, { signal, maxBuffer: 40 * 1024 * 1024 });
 					const maxChars = params.maxChars ?? 80_000;
 					let text = stdout;
 					let clipped = false;
@@ -391,7 +377,7 @@ export default function webToolsExtension(pi: ExtensionAPI) {
 				await runCmd(
 					"pdftoppm",
 					["-png", "-r", String(dpi), "-f", String(from), "-l", String(to), filePath, prefix],
-					{ timeout: 120_000 },
+					{ signal, timeout: 120_000 },
 				);
 
 				const files = (await fs.readdir(dir))
@@ -421,11 +407,8 @@ export default function webToolsExtension(pi: ExtensionAPI) {
 					}
 					content.push({
 						type: "image",
-						source: {
-							type: "base64",
-							mediaType: "image/png",
-							data: buf.toString("base64"),
-						},
+						mimeType: "image/png",
+						data: buf.toString("base64"),
 					});
 				}
 

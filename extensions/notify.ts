@@ -8,6 +8,7 @@
  * - Windows toast: Windows Terminal (WSL)
  */
 
+import { execFile } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 function windowsToastScript(title: string, body: string): string {
@@ -34,7 +35,6 @@ function notifyOSC99(title: string, body: string): void {
 }
 
 function notifyWindows(title: string, body: string): void {
-	const { execFile } = require("child_process");
 	execFile("powershell.exe", ["-NoProfile", "-Command", windowsToastScript(title, body)]);
 }
 
@@ -49,7 +49,7 @@ function notify(title: string, body: string): void {
 }
 
 export default function (pi: ExtensionAPI) {
-	pi.on("agent_settled", async () => {
-		notify("Pi", "Ready for input");
+	pi.on("agent_settled", (event, ctx) => {
+		if (ctx.mode === "tui" && !event.aborted && !ctx.hasPendingMessages()) notify("Pi", "Ready for input");
 	});
 }

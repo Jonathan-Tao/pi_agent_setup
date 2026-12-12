@@ -7,7 +7,7 @@
   "hideThinkingBlock": true,
   "quietStartup": true,
   "defaultProjectTrust": "ask",
-  "enableInstallTelemetry": false,
+  "defaultTools": ["+grep", "+find", "+ls"],
   "enableAnalytics": false,
   "externalEditor": "code --wait",
   "compaction": {

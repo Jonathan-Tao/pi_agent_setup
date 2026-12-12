@@ -7,10 +7,10 @@
     "test": "node --test --experimental-strip-types manager.test.ts output.test.ts prompt.test.ts result-delivery.test.ts ps.test.ts"
   },
   "dependencies": {
-    "effect": "^4.0.0-beta.99"
+    "effect": "^4.2.1"
   },
   "devDependencies": {
-    "typebox": "^1.3.8",
+    "typebox": "^1.4.9",
     "typescript": "^7.0.2"
   }
 }

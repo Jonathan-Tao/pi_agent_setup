@@ -29,25 +29,15 @@ for entry in $managed; do
     ln -s "$source_path" "$target_path"
 done
 
-browser_extension="$repo/extensions/browser"
-if [ -f "$browser_extension/package.json" ]; then
-    printf 'Installing browser extension dependencies...\n'
-    (cd "$browser_extension" && npm install --omit=dev && npx playwright install chromium)
-fi
-
-hardware_extension="$repo/extensions/hardware"
-if [ -f "$hardware_extension/package.json" ]; then
-    printf 'Installing hardware extension dependencies...\n'
-    (cd "$hardware_extension" && npm install --omit=dev)
-fi
-
-for extension in background-terminals file-search; do
+for extension in background-terminals browser; do
     extension_dir="$repo/extensions/$extension"
     if [ -f "$extension_dir/package.json" ]; then
         printf 'Installing %s extension dependencies...\n' "$extension"
         (cd "$extension_dir" && npm ci --omit=dev --ignore-scripts)
     fi
 done
+
+(cd "$repo/extensions/browser" && ./node_modules/.bin/playwright install chromium)
 
 printf 'Pi configuration linked from %s\n' "$repo"
 if [ -d "$backup" ]; then

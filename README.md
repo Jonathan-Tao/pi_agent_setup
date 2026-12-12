@@ -56,21 +56,35 @@ The setting-up agent should discover these values from the host rather than copy
 - `settings.json`, `keybindings.json`, `presets.json`
 - `agents/` and `extensions/`
 
-The Playwright browser extension lives in `extensions/browser/`. `install.sh` installs its npm dependency and Chromium runtime. Use `/preset web-dev` to enable the `browser` tool alongside the normal implementation and web-search tools.
+## Daily use
 
-The read-only [`hardware`](extensions/hardware/README.md) extension answers hardware questions and supports design review and bug triage using schematic, netlist, BOM, placement, PCB, fabrication, and PDF artifacts without requiring a folder convention. Use `/preset IEM-Firmware` to enable it. Connectivity comes only from explicit netlist exports; PDF results are visual hints.
+- Use [`/plan`](extensions/plan-mode/README.md) or Shift+Tab for read-only investigation. Use `/thinking` for reasoning effort.
+- Use `/tools` to change individual tools. Use `/preset web-dev` for Playwright, `/preset delegate` for subagents, and `/preset implement` for the startup tools. Ctrl+Shift+U cycles tool presets. No preset changes the model.
+- Use `/approval ask` to confirm commands and changes. `/approval auto` permits normal work. Both modes block selected destructive commands and writes to system device paths. These checks are not an OS sandbox.
+- Pi's native `find` and `grep` use `fd` and `rg`. The shell can use those binaries directly. `google_search` searches the web. `pdf` uses Poppler for local documents. Playwright loads on first use.
+- Use `/ps` to inspect background commands. Pi stops them on session replacement, reload, or exit. During planning or a quota pause, results wait for the next prompt instead of starting a run.
+- Press Enter in an empty editor to interrupt and submit queued text once, in Pi's order (steering, then follow-ups). Escape cancels forced submission. Alt+Up restores the queue for editing.
+- Use `/btw <question>` for isolated research, `/btw stop` to cancel, and `/copy-all` for the current conversation. Notifications run only in the TUI.
 
-Additional workflow features:
+## Delegation
 
-- `fd` and `rg` provide fast, bounded, `.gitignore`-aware file and content search. The installer installs their extension dependencies; install the system binaries with the host package manager when needed.
-- `bg_start`, `bg_status`, `bg_list`, and `bg_kill` manage session-scoped background commands. `/ps` opens the terminal viewer; all running commands are stopped on session shutdown or reload.
-- `/btw <question>` runs a read-only one-off question through an isolated Pi process using the current model. Its result is displayed without entering the main model context.
-- `/continue on` enables reviewer-gated autonomous work. After each settled run, the cheap user-scoped `fast` agent independently checks the active session goals and chooses to stop, wait for user input, or send one concrete continuation. It stops automatically after 12 continuations as a safety bound; `/continue off` disables it sooner.
-- `/goal <goal>` starts the same reviewer-gated loop with an explicit goal in the agent prompt. `/goal` shows the active goal, and `/goal off` disables goal mode. Goal mode and auto-continue cannot be active at the same time.
-- `/copy-all` copies user and assistant messages from the active branch to the clipboard.
-- The dashboard footer retains the normal directory, model, reasoning, context, Git branch, and extension-status information while adding session cost, generation speed, changed-file count, and active PR status.
+For research help during planning, enable `subagent` first or start Pi with `pi --preset delegate --plan`. Both roles use the current model in an in-memory Pi SDK session. `fast` uses low reasoning and read-only tools. `agent` inherits the parent's reasoning level and can use its active shell, edit and write tools. Calls pass through the parent's permission checks. Neither role can delegate again. The managed role prompts live in `agents/`. Project agents and arbitrary working-directory overrides are not loaded.
 
-The background-terminal, file-search, and copy-all extensions were adapted from [Ben Davis's public Pi setup](https://github.com/davis7dotsh/my-pi-setup).
+Use `agent` and `task` for one job, `tasks` for parallel jobs, or `chain` for sequential jobs with `{previous}`. A batch accepts up to eight tasks. Up to three readers and one writer run together. Expand the progress display for complete results.
+
+## Quota handoff
+
+The TUI shows context use separately from the remaining Codex subscription windows. `/usage` shows reset times. Pi reads response headers and stream events, not a separate account endpoint. Missing or expired data shows as unknown. Other providers do not trigger quota pauses.
+
+At 5% remaining or less, Pi pauses unfinished work after the tool batch. It stops child sessions, saves a handoff in the current branch and asks Pi to compact. Very short sessions retain their full context. If compaction fails or quota is exhausted, resume manually from the original transcript.
+
+Automatic continuation is off by default. Use `/continue on` to arm one automatic resume after the last limiting window resets. Keep Pi open. Use `/continue off` or Escape to disarm it. Pi requires a known reset, an unchanged idle session, no pending input, and no open dialog. It does not approve plans or launch a background service. After restarting Pi, resume the session manually.
+
+## Development
+
+Use `pi update` for Pi itself. Run `npm ci --ignore-scripts` at the repository root after `./install.sh` to install development dependencies. Run `npm run check` and `npm test`. The tests use a local simulated provider and temporary sessions. They do not need a subscription.
+
+The background terminal and copy extensions were adapted from [Ben Davis's public Pi setup](https://github.com/davis7dotsh/my-pi-setup).
 
 Commit and push repository changes normally when you want them available to other machines. The setup intentionally excludes credentials (`auth.json`), sessions, trust decisions, caches, downloaded packages, and generated model data.
 

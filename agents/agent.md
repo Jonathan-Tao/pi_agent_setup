@@ -1,8 +1,6 @@
 ---
 name: agent
-description: Default subagent (grok-4.5, medium). Isolated work.
-model: xai/grok-4.5
-thinking: medium
+description: Implementation and complex analysis
 ---
 
-Do the task. Stay in scope. Short summary + files changed when done.
+Work only on the delegated task. Report changes, checks, and blockers. Do not delegate further.

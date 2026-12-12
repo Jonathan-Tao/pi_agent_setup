@@ -54,7 +54,12 @@ export default function (pi: ExtensionAPI) {
         return;
       }
 
-      await copyToClipboard(sections.join("\n\n---\n\n"));
+      try {
+        await copyToClipboard(sections.join("\n\n---\n\n"));
+      } catch (error) {
+        ctx.ui.notify(`Clipboard unavailable: ${String(error)}`, "error");
+        return;
+      }
       ctx.ui.notify(`Copied ${sections.length} messages to clipboard`, "info");
     },
   });

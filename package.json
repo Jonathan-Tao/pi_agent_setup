@@ -4,14 +4,18 @@
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit",
-    "test": "node --test --experimental-strip-types tests/auto-continue.test.ts tests/cost.test.ts tests/plan-mode.test.ts && npm --prefix extensions/background-terminals test && npm --prefix extensions/cubemx test && npm --prefix extensions/file-search test"
+    "test": "node --test --experimental-strip-types tests/*.test.ts && npm --prefix extensions/background-terminals test"
+  },
+  "overrides": {
+    "minimatch": "11.0.12"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "^0.82.0",
-    "@earendil-works/pi-coding-agent": "^0.82.0",
-    "@earendil-works/pi-tui": "^0.82.0",
-    "@types/node": "^26.0.0",
-    "typebox": "^1.3.6",
+    "@earendil-works/pi-agent-core": "^1.10.0",
+    "@earendil-works/pi-ai": "^1.10.0",
+    "@earendil-works/pi-coding-agent": "^1.10.0",
+    "@earendil-works/pi-tui": "^1.10.0",
+    "@types/node": "^26.6.12",
+    "typebox": "^1.4.9",
     "typescript": "^7.0.2"
   }
 }
